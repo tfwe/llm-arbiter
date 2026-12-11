@@ -226,7 +226,9 @@ class ArbiterRuntime:
         lmstudio_up = self.lms_up_fn(self.cfg)
         free_vram_mb = self.free_vram_fn(self.cfg)
         free_ram_mb = self.free_ram_fn(self.cfg)
-        cloud_names = [b.name for b in configured_cloud_backends(self.cfg)]
+        cloud_backends = configured_cloud_backends(self.cfg)
+        cloud_names = [b.name for b in cloud_backends]
+        cloud_models = {b.name: b.model for b in cloud_backends}
         gpu_busy, gpu_busy_reason, preferred = self._compute_busy_and_preferred(
             mode=mode,
             gaming_active=gaming_active,
@@ -253,7 +255,9 @@ class ArbiterRuntime:
             "gpu_busy": gpu_busy,
             "gpu_busy_reason": gpu_busy_reason,
             "cloud_backends": cloud_names,
+            "cloud_models": cloud_models,
             "preferred_backend": preferred,
+            "config_path": self.cfg.config_path,
         }
 
     def start_strata_if_needed(self) -> tuple[bool, str]:
@@ -725,6 +729,10 @@ class ArbiterHandler(BaseHTTPRequestHandler):
             )
             return
 
+        gpu.log(
+            f"Routed {self.command} {self.path} -> "
+            f"{backend.name} ({backend.model}) [{resp.status}]"
+        )
         try:
             self._stream_upstream_response(resp, backend.name, backend.model)
         except Exception as exc:

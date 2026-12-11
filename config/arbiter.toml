@@ -1,0 +1,51 @@
+[routing]
+cloud_fallback_enabled = true
+cloud_fallback_order = ["hopscotch", "openrouter"]
+
+[backends.strata]
+host = "127.0.0.1"
+port = 8080
+model = "qwen4-35b-a3b-gsq-rco-iq3_xxs"
+prefixes = ["qwen4"]
+
+[backends.lmstudio]
+host = "127.0.0.1"
+port = 1234
+auto_unload = true
+
+[backends.hopscotch]
+base_url = "https://api.hopscotchlabs.ai/v1"
+fallback_model = "relace/glm-5.3-flash"
+user_agent = "curl/8.7.1"
+
+[backends.openrouter]
+base_url = "https://openrouter.ai/api/v1"
+fallback_model = "deepseek/deepseek-v4.1-flash"
+
+[thresholds]
+min_vram_mb = 12000
+min_ram_mb = 16000
+lms_coexist_vram_mb = 4000
+idle_timeout_sec = 600
+startup_timeout_sec = 90
+game_poll_sec = 5
+cloud_timeout_sec = 120
+
+[game_guard]
+processes = [
+  "valorant-win64-shipping.exe",
+  "r5apex.exe",
+  "project8.exe",
+  "deadlock.exe",
+  "wow.exe",
+  "wowclassic.exe",
+  "ksp_x64.exe",
+  "ggst-win64-shipping.exe",
+  "cs2.exe",
+  "overwatch.exe",
+  "eldenring.exe",
+  "cyberpunk2077.exe",
+]
+
+[embeddings]
+keywords = ["embed", "rerank", "nomic", "bge"]

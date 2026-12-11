@@ -4,52 +4,55 @@ Declarative GPU-aware OpenAI-compatible HTTP arbiter for WSL2 + Windows hosts. I
 
 ## Architecture
 
-- **Zero third-party runtime dependencies:** Built purely on the Python 3 standard library (`http.server`, `http.client`, `urllib.request`, `ssl`, `subprocess`, `threading`, `json`, `csv`, `dataclasses`).
+- **Zero third-party runtime dependencies:** Built purely on the Python 3 standard library (`tomllib`, `http.server`, `http.client`, `urllib.request`, `ssl`, `subprocess`, `threading`, `json`, `csv`, `dataclasses`).
+- **Declarative Policy (`config/arbiter.toml`):**
+  - Bundled into the Nix output at `$out/share/llm-arbiter/arbiter.toml` and loaded by default (or via `ARBITER_CONFIG_TOML`).
+  - Defines `[routing]`, `[backends.*]`, `[thresholds]`, `[game_guard]`, and `[embeddings]`.
+  - Precedence per field: **explicit non-empty env var > `arbiter.toml` > built-in fallback default**. Setting `ARBITER_CONFIG_TOML` to a missing or invalid file fails closed.
 - **GPU & RAM Arbitration (`gpu.py`, `server.py`):**
-  - Lazily starts Strata when a Strata-prefixed model is requested and free VRAM (`MIN_VRAM_MB`) / host RAM (`MIN_RAM_MB`) pass thresholds.
-  - Supports VRAM-aware coexistence with LM Studio (`LMS_COEXIST_VRAM_MB`) and never evicts Strata for embedding/rerank models (`EMBED_KEYWORDS`).
-  - Polls Windows `tasklist.exe` (`GAME_POLL_SEC`) and immediately evicts local LLMs when a configured game starts.
-  - Reaps idle local models after `IDLE_TIMEOUT_SEC`.
-- **Cloud Failover (`cloud.py`):**
-  - Ordered provider chain (`CLOUD_FALLBACK_ORDER`, default `hopscotch,openrouter`).
-  - Rewrites JSON `"model"` to the target provider fallback model and replaces `Authorization` with the provider API key.
-  - Forces `User-Agent: curl/8.7.1` (`HOPSCOTCH_USER_AGENT`) on Hopscotch requests to avoid Cloudflare 403 code 1010.
+  - Lazily starts Strata when a Strata-prefixed model is requested and free VRAM (`min_vram_mb`) / host RAM (`min_ram_mb`) pass thresholds.
+  - Supports VRAM-aware coexistence with LM Studio (`lms_coexist_vram_mb`) and never evicts Strata for embedding/rerank models (`[embeddings].keywords`).
+  - Polls Windows `tasklist.exe` (`game_poll_sec`) and immediately evicts local LLMs when a configured game in `[game_guard].processes` starts.
+  - Reaps idle local models after `idle_timeout_sec`.
+- **Cloud Failover & Telemetry (`cloud.py`, `server.py`):**
+  - Ordered provider chain (`[routing].cloud_fallback_order`, default `["hopscotch", "openrouter"]`).
+  - Rewrites JSON `"model"` to the target provider `fallback_model` and replaces `Authorization` with the provider API key.
+  - Forces `User-Agent: curl/8.7.1` on Hopscotch requests to avoid Cloudflare 403 code 1010.
   - Retries the next provider on socket/SSL errors, timeouts, or HTTP `402`, `429`, `500`, `502`, `503`, `504` before headers are sent.
+  - Logs each completed cloud route as `Routed POST <path> -> <backend> (<model>) [<status>]`.
   - Never routes embedding models or non-`/v1/chat/completions` paths to cloud chat backends.
   - Emits `X-Arbiter-Backend` and `X-Arbiter-Model` response headers on all proxied responses, streaming SSE chunks with `resp.read1(4096)` and `Connection: close`.
 
-## Runtime Configuration (`/etc/llm-arbiter/arbiter.env`)
+## Declarative Policy (`config/arbiter.toml`) & Tier-1 Secrets (`/etc/llm-arbiter/arbiter.env`)
 
-Keep all host-specific Tailscale IPs, Windows paths, and API keys strictly in `/etc/llm-arbiter/arbiter.env` (`0600`), never in Git:
+Edit `config/arbiter.toml` for non-secret routing, backend models/URLs, thresholds, Game Guard executables, and embedding keywords. Keep all host-specific Tailscale IPs, Windows paths, and API keys strictly in `/etc/llm-arbiter/arbiter.env` (`0600`) or encrypted with SOPS, never in plaintext in Git:
 
 ```ini
 ARBITER_BIND_HOST=<tailnet-or-loopback-ip>
 ARBITER_BIND_PORT=8081
 
-STRATA_HOST=127.0.0.1
-STRATA_PORT=8080
-STRATA_MODEL=qwen4-35b-a3b-gsq-rco-iq3_xxs
-STRATA_PREFIXES=qwen4
 STRATA_PS1=C:\Users\<windows-user>\start-strata-qwen4.ps1
 STRATA_PRESET_JSON=/mnt/c/Users/<windows-user>/AppData/Roaming/strata/launch-presets/qwen4.json
-# STRATA_API_KEY=<optional-override>
-
-LMS_HOST=127.0.0.1
-LMS_PORT=1234
 LMS_EXE=/mnt/c/Users/<windows-user>/.lmstudio/bin/lms.exe
-AUTO_UNLOAD_LMS=1
 
-CLOUD_FALLBACK_ENABLED=1
-CLOUD_FALLBACK_ORDER=hopscotch,openrouter
-HOPSCOTCH_BASE_URL=https://api.hopscotchlabs.ai/v1
 HOPSCOTCH_API_KEY=<hopscotch-api-key>
-HOPSCOTCH_FALLBACK_MODEL=relace/glm-5.3-flash
-HOPSCOTCH_USER_AGENT=curl/8.7.1
-OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
 OPENROUTER_API_KEY=<openrouter-api-key>
-OPENROUTER_FALLBACK_MODEL=deepseek/deepseek-v4.1-flash
-CLOUD_TIMEOUT_SEC=120
 ```
+
+### SOPS + `age` Secret Workflow
+
+The Nix dev shell includes `sops` and `age`:
+
+1. Copy `.sops.yaml.example` to `.sops.yaml` and replace `age1REPLACE_WITH_YOUR_PUBLIC_KEY` with your `age` recipient (`age-keygen -o ~/.config/sops/age/keys.txt`).
+2. Encrypt your Tier-1 dotenv secrets into `secrets/wsl.yaml`:
+   ```bash
+   sops -e --input-type dotenv --output-type yaml /tmp/wsl.env > secrets/wsl.yaml
+   ```
+3. Dry-run or install on WSL2 (`SOPS_AGE_KEY_FILE` defaults to `$HOME/.config/sops/age/keys.txt`):
+   ```bash
+   ./scripts/install-wsl.sh --install --sops-file secrets/wsl.yaml --dry-run
+   ./scripts/install-wsl.sh --install --sops-file secrets/wsl.yaml
+   ```
 
 ## Mode Control & Health API
 
@@ -61,7 +64,9 @@ Returns all existing status fields (`status`, `strata_up`, `lmstudio_up`, `free_
 - `gpu_busy`: `bool`
 - `gpu_busy_reason`: e.g. `"game:valorant-win64-shipping.exe"`, `"manual:gaming"`, `"vram_low:4120MB<12000MB"`, or `null`
 - `cloud_backends`: configured cloud backend names (e.g. `["hopscotch", "openrouter"]`)
+- `cloud_models`: map of configured cloud backend name to active fallback model (e.g. `{"hopscotch": "relace/glm-5.3-flash", "openrouter": "deepseek/deepseek-v4.1-flash"}`)
 - `preferred_backend`: `"strata" | "hopscotch" | "openrouter" | "unavailable"`
+- `config_path`: resolved path of the loaded `arbiter.toml`
 
 ### `POST /arbiter/mode` and `llm-arbiter-mode`
 
@@ -86,8 +91,8 @@ nix develop --command ruff check src tests
 nix develop --command pytest -q
 nix flake check
 
-# Install systemd unit and Nix build symlink on WSL2
+# Install systemd unit and Nix build symlink on WSL2 (or pass --sops-file)
+./scripts/install-wsl.sh --install --dry-run
 ./scripts/install-wsl.sh --install
 ./scripts/install-wsl.sh --verify
 ```
-
