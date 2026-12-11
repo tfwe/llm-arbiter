@@ -130,8 +130,8 @@ do_verify() {
   if [[ -n "${ARBITER_URL:-}" ]]; then
     health_url="${ARBITER_URL%/}/health"
   else
-    bind_host="$(sudo awk -F= '/^ARBITER_BIND_HOST=/{print $2; exit}' "${ENV_FILE}" || true)"
-    bind_port="$(sudo awk -F= '/^ARBITER_BIND_PORT=/{print $2; exit}' "${ENV_FILE}" || true)"
+    bind_host="$(sudo awk -F= '/^ARBITER_BIND_HOST=/{val=$2; gsub(/^[ \t]+|[ \t]+$/, "", val); gsub(/^["'\'']|["'\'']$/, "", val); print val; exit}' "${ENV_FILE}" || true)"
+    bind_port="$(sudo awk -F= '/^ARBITER_BIND_PORT=/{val=$2; gsub(/^[ \t]+|[ \t]+$/, "", val); gsub(/^["'\'']|["'\'']$/, "", val); print val; exit}' "${ENV_FILE}" || true)"
     bind_host="${bind_host:-127.0.0.1}"
     bind_port="${bind_port:-8081}"
     health_url="http://${bind_host}:${bind_port}/health"
@@ -140,13 +140,26 @@ do_verify() {
   python3 - "${health_url}" <<'PY'
 import json
 import sys
+import time
+import urllib.error
 import urllib.request
 
 url = sys.argv[1]
-with urllib.request.urlopen(url, timeout=5) as resp:
-    if resp.status != 200:
-        raise SystemExit(f"Unexpected status {resp.status} from {url}")
-    data = json.loads(resp.read().decode("utf-8"))
+last_err: Exception | None = None
+data = None
+for attempt in range(15):
+    try:
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            if resp.status != 200:
+                raise SystemExit(f"Unexpected status {resp.status} from {url}")
+            data = json.loads(resp.read().decode("utf-8"))
+        break
+    except (urllib.error.URLError, OSError) as exc:
+        last_err = exc
+        if attempt < 14:
+            time.sleep(0.5)
+else:
+    raise SystemExit(f"Failed to reach {url} after 15 attempts: {last_err}")
 
 required = {
     "status",
