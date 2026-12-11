@@ -38,6 +38,10 @@
             "llm_arbiter.cli"
           ];
 
+          postInstall = ''
+            install -Dm644 config/arbiter.toml "$out/share/llm-arbiter/arbiter.toml"
+          '';
+
           meta = with pkgs.lib; {
             description = "GPU-aware OpenAI arbiter with Hopscotch and OpenRouter failover";
             mainProgram = "llm-arbiter";
@@ -63,6 +67,8 @@
             ]))
             pkgs.ruff
             pkgs.shellcheck
+            pkgs.sops
+            pkgs.age
           ];
         };
       });
@@ -90,6 +96,7 @@
             PYTHONPATH=src pytest -q tests
             test -x ${pkg}/bin/llm-arbiter
             test -x ${pkg}/bin/llm-arbiter-mode
+            test -f ${pkg}/share/llm-arbiter/arbiter.toml
             touch "$out"
           '';
         });
