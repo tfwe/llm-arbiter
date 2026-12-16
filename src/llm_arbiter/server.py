@@ -50,7 +50,7 @@ def default_worker_health(cfg: ArbiterConfig) -> dict[str, Any] | None:
         return None
     port = parsed.port or 80
     path = build_upstream_path(parsed.path, "/health")
-    data = gpu.http_get_json(host, port, path, timeout=2.0)
+    data = gpu.http_get_json(host, port, path, timeout=5.0)
     return data if isinstance(data, dict) else None
 
 
