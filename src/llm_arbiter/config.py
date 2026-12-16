@@ -32,6 +32,10 @@ def _split_csv_lower(raw: str) -> tuple[str, ...]:
     return tuple(item.strip().lower() for item in raw.split(",") if item.strip())
 
 
+def _split_csv(raw: str) -> tuple[str, ...]:
+    return tuple(item.strip() for item in raw.split(",") if item.strip())
+
+
 def _parse_bool(raw: str | None, default: bool) -> bool:
     if raw is None:
         return default
@@ -79,12 +83,12 @@ def _get_table(root: Mapping[str, Any], *keys: str) -> Mapping[str, Any]:
     curr: Any = root
     for key in keys:
         if not isinstance(curr, Mapping):
-            raise ValueError(f"Expected TOML table while reading '{'.'.join(keys)}'")
+            raise ValueError(f"Expected TOML table while reading {'.'.join(keys)!r}")
         if key not in curr:
             return {}
         curr = curr[key]
     if not isinstance(curr, Mapping):
-        raise ValueError(f"Expected TOML table at '{'.'.join(keys)}'")
+        raise ValueError(f"Expected TOML table at {'.'.join(keys)!r}")
     return curr
 
 
@@ -109,7 +113,7 @@ def _resolve_str(
     if toml_key in table:
         val = table[toml_key]
         if not isinstance(val, str):
-            raise ValueError(f"Expected string for TOML key '{toml_key}'")
+            raise ValueError(f"Expected string for TOML key {toml_key!r}")
         return val.strip() or default
     return default
 
@@ -127,7 +131,7 @@ def _resolve_int(
     if toml_key in table:
         val = table[toml_key]
         if isinstance(val, bool) or not isinstance(val, int):
-            raise ValueError(f"Expected integer for TOML key '{toml_key}'")
+            raise ValueError(f"Expected integer for TOML key {toml_key!r}")
         return val
     return default
 
@@ -145,7 +149,7 @@ def _resolve_float(
     if toml_key in table:
         val = table[toml_key]
         if isinstance(val, bool) or not isinstance(val, (int, float)):
-            raise ValueError(f"Expected number for TOML key '{toml_key}'")
+            raise ValueError(f"Expected number for TOML key {toml_key!r}")
         return float(val)
     return default
 
@@ -163,7 +167,7 @@ def _resolve_bool(
     if toml_key in table:
         val = table[toml_key]
         if not isinstance(val, bool):
-            raise ValueError(f"Expected boolean for TOML key '{toml_key}'")
+            raise ValueError(f"Expected boolean for TOML key {toml_key!r}")
         return val
     return default
 
@@ -181,7 +185,7 @@ def _resolve_list_lower(
     if toml_key in table:
         val = table[toml_key]
         if not isinstance(val, list) or not all(isinstance(item, str) for item in val):
-            raise ValueError(f"Expected string list for TOML key '{toml_key}'")
+            raise ValueError(f"Expected string list for TOML key {toml_key!r}")
         return tuple(item.strip().lower() for item in val if item.strip())
     return default
 
@@ -190,8 +194,27 @@ def _resolve_list_lower(
 class ArbiterConfig:
     """Immutable runtime configuration loaded from TOML policy and environment variables."""
 
+    role: str = "worker"
     bind_host: str = "127.0.0.1"
+    bind_hosts: tuple[str, ...] = ("127.0.0.1",)
     bind_port: int = 8081
+
+    worker_url: str = ""
+    control_token: str = ""
+    state_file: str = ""
+
+    wol_enabled: bool = False
+    wol_mac: str = ""
+    wol_broadcast: str = "255.255.255.255"
+    wol_port: int = 9
+    wol_timeout_sec: float = 60.0
+    wol_poll_interval_sec: float = 2.0
+    wol_resend_after_sec: float = 15.0
+    wol_sleep_on_idle: bool = True
+    wol_sleep_idle_sec: int = 900
+    min_user_idle_sec: int = 300
+    allow_sleep: bool = False
+    sleep_delay_sec: float = 2.0
 
     strata_host: str = "127.0.0.1"
     strata_port: int = 8080
@@ -210,6 +233,7 @@ class ArbiterConfig:
     powershell: str = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
     taskkill: str = "/mnt/c/Windows/System32/taskkill.exe"
     tasklist: str = "/mnt/c/Windows/System32/tasklist.exe"
+    quser: str = "/mnt/c/Windows/System32/quser.exe"
 
     min_vram_mb: int = 12000
     min_ram_mb: int = 16000
@@ -238,20 +262,86 @@ class ArbiterConfig:
         src = os.environ if env is None else env
         toml_data, config_path = _resolve_toml_config(src)
 
+        arbiter_tbl = _get_table(toml_data, "arbiter")
         routing = _get_table(toml_data, "routing")
         strata = _get_table(toml_data, "backends", "strata")
         lmstudio = _get_table(toml_data, "backends", "lmstudio")
         hopscotch = _get_table(toml_data, "backends", "hopscotch")
         openrouter = _get_table(toml_data, "backends", "openrouter")
         thresholds = _get_table(toml_data, "thresholds")
+        wol_tbl = _get_table(toml_data, "wol")
+        power_tbl = _get_table(toml_data, "power")
         game_guard = _get_table(toml_data, "game_guard")
         embeddings = _get_table(toml_data, "embeddings")
+
+        role = _resolve_str(src, "ARBITER_ROLE", arbiter_tbl, "role", "worker").lower()
+        if role not in ("worker", "gateway"):
+            raise ValueError(f"Invalid arbiter role {role!r}; expected 'worker' or 'gateway'.")
+
+        single_bind = _env_non_empty(src, "ARBITER_BIND_HOST") or "127.0.0.1"
+        multi_raw = _env_non_empty(src, "ARBITER_BIND_HOSTS")
+        if multi_raw is not None:
+            bind_hosts = _split_csv(multi_raw)
+            if not bind_hosts:
+                raise ValueError("ARBITER_BIND_HOSTS produced an empty host list.")
+        else:
+            bind_hosts = (single_bind,)
+
+        wol_default_min_idle = _resolve_int(
+            src, "ARBITER_MIN_USER_IDLE_SEC", wol_tbl, "min_user_idle_sec", 300
+        )
+        min_user_idle_sec = _resolve_int(
+            src,
+            "ARBITER_MIN_USER_IDLE_SEC",
+            power_tbl,
+            "min_user_idle_sec",
+            wol_default_min_idle,
+        )
 
         default_games = tuple(sorted(DEFAULT_GAME_PROCESSES))
 
         return cls(
-            bind_host=_env_non_empty(src, "ARBITER_BIND_HOST") or "127.0.0.1",
+            role=role,
+            bind_host=bind_hosts[0],
+            bind_hosts=bind_hosts,
             bind_port=int(_env_non_empty(src, "ARBITER_BIND_PORT") or "8081"),
+            worker_url=(_env_non_empty(src, "ARBITER_WORKER_URL") or "").rstrip("/"),
+            control_token=_env_non_empty(src, "ARBITER_CONTROL_TOKEN") or "",
+            state_file=_env_non_empty(src, "ARBITER_STATE_FILE") or "",
+            wol_enabled=_resolve_bool(src, "ARBITER_WOL_ENABLED", wol_tbl, "enabled", False),
+            wol_mac=(
+                _env_non_empty(src, "ARBITER_WOL_MAC")
+                or _env_non_empty(src, "PC_MAC")
+                or ""
+            ),
+            wol_broadcast=(
+                _env_non_empty(src, "ARBITER_WOL_BROADCAST")
+                or _env_non_empty(src, "PC_BROADCAST")
+                or "255.255.255.255"
+            ),
+            wol_port=_resolve_int(src, "ARBITER_WOL_PORT", wol_tbl, "port", 9),
+            wol_timeout_sec=_resolve_float(
+                src, "ARBITER_WOL_TIMEOUT_SEC", wol_tbl, "timeout_sec", 60.0
+            ),
+            wol_poll_interval_sec=_resolve_float(
+                src, "ARBITER_WOL_POLL_INTERVAL_SEC", wol_tbl, "poll_interval_sec", 2.0
+            ),
+            wol_resend_after_sec=_resolve_float(
+                src, "ARBITER_WOL_RESEND_AFTER_SEC", wol_tbl, "resend_after_sec", 15.0
+            ),
+            wol_sleep_on_idle=_resolve_bool(
+                src, "ARBITER_WOL_SLEEP_ON_IDLE", wol_tbl, "sleep_on_idle", True
+            ),
+            wol_sleep_idle_sec=_resolve_int(
+                src, "ARBITER_WOL_SLEEP_IDLE_SEC", wol_tbl, "sleep_idle_sec", 900
+            ),
+            min_user_idle_sec=min_user_idle_sec,
+            allow_sleep=_resolve_bool(
+                src, "ARBITER_ALLOW_SLEEP", power_tbl, "allow_sleep", False
+            ),
+            sleep_delay_sec=_resolve_float(
+                src, "ARBITER_SLEEP_DELAY_SEC", power_tbl, "sleep_delay_sec", 2.0
+            ),
             strata_host=_resolve_str(src, "STRATA_HOST", strata, "host", "127.0.0.1"),
             strata_port=_resolve_int(src, "STRATA_PORT", strata, "port", 8080),
             strata_model=_resolve_str(
@@ -285,6 +375,10 @@ class ArbiterConfig:
             tasklist=(
                 _env_non_empty(src, "TASKLIST")
                 or "/mnt/c/Windows/System32/tasklist.exe"
+            ),
+            quser=(
+                _env_non_empty(src, "QUSER")
+                or "/mnt/c/Windows/System32/quser.exe"
             ),
             min_vram_mb=_resolve_int(src, "MIN_VRAM_MB", thresholds, "min_vram_mb", 12000),
             min_ram_mb=_resolve_int(src, "MIN_RAM_MB", thresholds, "min_ram_mb", 16000),

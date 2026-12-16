@@ -34,6 +34,7 @@
             "llm_arbiter.config"
             "llm_arbiter.gpu"
             "llm_arbiter.cloud"
+            "llm_arbiter.wol"
             "llm_arbiter.server"
             "llm_arbiter.cli"
           ];
@@ -48,6 +49,32 @@
             platforms = platforms.linux;
           };
         };
+
+      mkCheck = pkgs:
+        let
+          pkg = mkPackage pkgs;
+        in
+        pkgs.runCommand "llm-arbiter-check" {
+          nativeBuildInputs = [
+            pkgs.ruff
+            pkgs.shellcheck
+            (pkgs.python3.withPackages (ps: [
+              ps.pytest
+            ]))
+          ];
+        } ''
+          cp -r ${./.} ./work
+          chmod -R u+w ./work
+          cd ./work
+          ruff check src tests
+          shellcheck scripts/install-wsl.sh
+          python3 -W error::SyntaxWarning -m compileall -q src tests
+          PYTHONPATH=src pytest -q tests
+          test -x ${pkg}/bin/llm-arbiter
+          test -x ${pkg}/bin/llm-arbiter-mode
+          test -f ${pkg}/share/llm-arbiter/arbiter.toml
+          touch "$out"
+        '';
     in
     {
       packages = forAllSystems (pkgs:
@@ -75,31 +102,13 @@
 
       checks = forAllSystems (pkgs:
         let
-          pkg = mkPackage pkgs;
+          checkDrv = mkCheck pkgs;
         in
         {
-          pytest = pkgs.runCommand "llm-arbiter-pytest" {
-            nativeBuildInputs = [
-              pkgs.ruff
-              pkgs.shellcheck
-              (pkgs.python3.withPackages (ps: [
-                ps.pytest
-              ]))
-            ];
-          } ''
-            cp -r ${./.} ./work
-            chmod -R u+w ./work
-            cd ./work
-            ruff check src tests
-            shellcheck scripts/install-wsl.sh
-            python3 -W error::SyntaxWarning -m compileall -q src tests
-            PYTHONPATH=src pytest -q tests
-            test -x ${pkg}/bin/llm-arbiter
-            test -x ${pkg}/bin/llm-arbiter-mode
-            test -f ${pkg}/share/llm-arbiter/arbiter.toml
-            touch "$out"
-          '';
+          default = checkDrv;
+          pytest = checkDrv;
         });
+
+      nixosModules.default = import ./nix/module.nix { inherit self; };
     };
 }
-
