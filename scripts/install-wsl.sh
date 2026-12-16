@@ -171,6 +171,10 @@ ARBITER_BIND_PORT=8081
 # Cloud failover API keys (Hopscotch -> OpenRouter)
 # HOPSCOTCH_API_KEY=replace-with-hopscotch-key
 # OPENROUTER_API_KEY=replace-with-openrouter-key
+
+# Optional remote sleep control from Pi gateway (only when Pi woke the PC)
+# ARBITER_ALLOW_SLEEP=true
+# ARBITER_CONTROL_TOKEN=replace-with-shared-bearer-token
 EOF
   sudo install -m 0600 -o root -g root "${tmp_env}" "${ENV_FILE}"
   echo "Created Tier-1 template ${ENV_FILE} with mode 0600. Populate secrets before use."

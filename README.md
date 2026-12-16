@@ -54,6 +54,13 @@ The Nix dev shell includes `sops` and `age`:
    ./scripts/install-wsl.sh --install --sops-file secrets/wsl.yaml
    ```
 
+## Two-Tier Pi Gateway + Wake-on-LAN (`role = "gateway"`)
+
+`llm-arbiter` also exposes `nixosModules.default` (`services.llm-arbiter`) for an always-on NixOS host (e.g., Raspberry Pi):
+
+- **`role = "gateway"` (Pi):** Binds `ARBITER_BIND_HOSTS` (e.g., `127.0.0.1,<pi-tailnet-ip>`). `GET /health` and `GET /v1/models` stay read-only and never wake the PC. On `POST /v1/*` inference in `auto` / `local` mode, if the PC worker (`ARBITER_WORKER_URL`) is offline, the gateway sends a single-flight UDP Wake-on-LAN magic packet, waits up to `timeout_sec` (default `60s`), and proxies to the woken PC worker (or fails over to Hopscotch/OpenRouter on timeout/busy in `auto` mode).
+- **Sleep-only-if-woken:** The gateway records `woke_by_arbiter` (persisted across restarts in `ARBITER_STATE_FILE`) only when it actually woke an offline PC. After `sleep_idle_sec` of inactivity, it sends an authenticated `POST /arbiter/sleep` to the worker—and never sleeps a PC that was already awake or has an active user/game (`quser.exe` + Game Guard).
+
 ## Mode Control & Health API
 
 ### `GET /health` and `GET /arbiter/status`

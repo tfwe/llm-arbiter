@@ -1,3 +1,6 @@
+[arbiter]
+role = "worker"
+
 [routing]
 cloud_fallback_enabled = true
 cloud_fallback_order = ["hopscotch", "openrouter"]
@@ -30,6 +33,21 @@ idle_timeout_sec = 600
 startup_timeout_sec = 90
 game_poll_sec = 5
 cloud_timeout_sec = 120
+
+[wol]
+enabled = false
+port = 9
+timeout_sec = 60
+poll_interval_sec = 2.0
+resend_after_sec = 15.0
+sleep_on_idle = true
+sleep_idle_sec = 900
+min_user_idle_sec = 300
+
+[power]
+allow_sleep = false
+sleep_delay_sec = 2.0
+min_user_idle_sec = 300
 
 [game_guard]
 processes = [

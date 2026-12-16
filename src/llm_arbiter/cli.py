@@ -6,38 +6,59 @@ import argparse
 import json
 import os
 import sys
+import threading
 import urllib.error
 import urllib.request
 
 from .config import ArbiterConfig
 from .gpu import log
-from .server import VALID_MODES, ArbiterRuntime, create_server
+from .server import VALID_MODES, ArbiterRuntime, create_servers
 
 
 def main(argv: list[str] | None = None) -> int:
     """Run the llm-arbiter HTTP server."""
     parser = argparse.ArgumentParser(
         prog="llm-arbiter",
-        description="GPU-aware OpenAI arbiter with cloud failover.",
+        description="GPU-aware OpenAI arbiter with cloud failover and Wake-on-LAN.",
     )
     parser.parse_args(argv)
 
     cfg = ArbiterConfig.from_env()
     runtime = ArbiterRuntime(cfg=cfg)
     runtime.start_background_threads()
-    server = create_server(runtime)
-    log(
-        f"Listening on http://{cfg.bind_host}:{cfg.bind_port} "
-        f"(Strata={cfg.strata_host}:{cfg.strata_port}, "
-        f"LMStudio={cfg.lms_host}:{cfg.lms_port})"
+    servers = create_servers(runtime)
+    bound = ", ".join(
+        f"http://{srv.server_address[0]}:{srv.server_address[1]}" for srv in servers
     )
+    if cfg.role == "gateway":
+        log(
+            f"Gateway listening on {bound} "
+            f"(worker={cfg.worker_url or '<unset>'}, wol={cfg.wol_enabled}, "
+            f"sleep_on_idle={cfg.wol_sleep_on_idle})"
+        )
+    else:
+        log(
+            f"Worker listening on {bound} "
+            f"(Strata={cfg.strata_host}:{cfg.strata_port}, "
+            f"LMStudio={cfg.lms_host}:{cfg.lms_port}, allow_sleep={cfg.allow_sleep})"
+        )
     try:
-        server.serve_forever()
+        for srv in servers[1:]:
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+        servers[0].serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         runtime.stop()
-        server.server_close()
+        for srv in servers:
+            try:
+                srv.shutdown()
+            except Exception:
+                pass
+            try:
+                srv.server_close()
+            except Exception:
+                pass
     return 0
 
 
@@ -93,4 +114,3 @@ def mode_main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         print(f"Request failed: {exc}", file=sys.stderr)
         return 1
-
